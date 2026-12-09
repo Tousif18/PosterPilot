@@ -199,7 +199,7 @@ class GoogleDrivePosterStorageClient:
                 .list(
                     q=query,
                     fields="files(id, name, mimeType)",
-                    pageSize=5,
+                    pageSize=2,
                     supportsAllDrives=True,
                     includeItemsFromAllDrives=True,
                 )
@@ -209,6 +209,11 @@ class GoogleDrivePosterStorageClient:
             if not files:
                 raise PosterNotFoundError(
                     f"Poster {cleaned_name!r} was not found in Google Drive folder {self._folder_id!r}."
+                )
+            if len(files) > 1:
+                raise StorageError(
+                    f"Multiple files named {cleaned_name!r} were found in Google Drive "
+                    f"folder {self._folder_id!r}. Keep poster filenames unique."
                 )
 
             target = files[0]
