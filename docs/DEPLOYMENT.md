@@ -1,170 +1,105 @@
-# PosterPilot Deployment & Operations Guide
+# Optional deployment: Google Cloud Run Jobs + Cloud Scheduler
 
-This guide walks through setting up **PosterPilot** on Google Cloud so it runs automatically every night at **10:00 PM IST (`Asia/Kolkata`)** without relying on your laptop.
+> **This is an alternative deployment, not the recommended setup.** For the simple PosterPilot use case, use [GitHub Actions + Google Drive](GITHUB_ACTIONS_SETUP.md) instead. The Cloud Run route provisions additional infrastructure and requires a Google Cloud project with billing enabled.
 
----
+This guide is retained for users who deliberately want Google Cloud to run PosterPilot instead of GitHub Actions.
 
 ## 1. Prerequisites
 
-- A Google Cloud Project with billing enabled.
-- [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install) installed locally or access to **Google Cloud Shell** (recommended on Windows for running the `.sh` scripts).
-- Python 3.11+ locally (only needed for the one-time Gmail OAuth token setup).
-- Access to the sender Gmail account (`rishitaseal1@gmail.com`).
+- A Google Cloud project with billing enabled.
+- Google Cloud CLI (`gcloud`) installed locally or access to Cloud Shell.
+- Python 3.11+ for the one-time Gmail OAuth token setup.
+- Access to the Gmail account that will send the posters.
 
----
+## 2. Provision Google Cloud infrastructure
 
-## 2. Provision Google Cloud Infrastructure
-
-Run `scripts/setup_gcp.sh` (in Cloud Shell or Git Bash) after setting your project ID and a globally unique GCS bucket name:
+Set your project and a globally unique Cloud Storage bucket name:
 
 ```bash
 export GCP_PROJECT_ID="your-gcp-project-id"
 export GCS_BUCKET_NAME="your-unique-posterpilot-bucket"
 export GCP_REGION="asia-south1"
-
 bash scripts/setup_gcp.sh
 ```
 
-This script:
-1. Enables required APIs (`run`, `cloudscheduler`, `firestore`, `storage`, `secretmanager`, `sheets`, `gmail`, `artifactregistry`, `cloudbuild`).
-2. Creates the GCS bucket (`gs://$GCS_BUCKET_NAME`), Firestore Native database, and Artifact Registry repository.
-3. Creates two least-privilege service accounts:
-   - `posterpilot-runner@<PROJECT_ID>.iam.gserviceaccount.com` (used by Cloud Run Job)
-   - `posterpilot-scheduler@<PROJECT_ID>.iam.gserviceaccount.com` (used by Cloud Scheduler)
-4. Grants `posterpilot-runner`:
-   - `roles/storage.objectViewer` on the poster bucket
-   - `roles/datastore.user` on Firestore
-   - `roles/logging.logWriter`
-   - `roles/secretmanager.secretAccessor` on `posterpilot-gmail-oauth`
+The script enables required APIs and creates the Cloud Storage bucket, Firestore database, Artifact Registry repository, service accounts and Secret Manager secret.
 
----
+## 3. Configure Gmail OAuth2
 
-## 3. Configure Gmail API OAuth2 Secret (One-Time Setup)
+1. Configure the OAuth consent screen in Google Cloud Console.
+2. Create an OAuth client ID with application type **Desktop app**.
+3. Run the helper locally:
 
-Because `rishitaseal1@gmail.com` is a personal `@gmail.com` account (not a Google Workspace domain), unattended execution requires an OAuth2 refresh token stored in Secret Manager:
-
-1. In Google Cloud Console, go to **APIs & Services → OAuth consent screen**:
-   - Choose **External** (or Internal if applicable).
-   - Add `rishitaseal1@gmail.com` under **Test users** (or publish the app in Production so refresh tokens do not expire after 7 days).
-   > **Important:** Apps left in **Testing** mode expire refresh tokens after 7 days. Set Publishing status to **In production** (you do not need verification for personal use—click "Advanced → Go to PosterPilot (unsafe)" during the one-time consent).
-2. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
-   - Application type: **Desktop app**
-   - Download the JSON file (e.g., `client_secret.json`).
-3. Run the local helper script once from your workstation:
    ```powershell
-   .venv\Scripts\python.exe scripts\generate_gmail_token.py `
-     --client-secrets path\to\client_secret.json `
-     --output gmail_oauth_secret.json
+   .venv\Scripts\python.exe scripts\generate_gmail_token.py --client-secrets path\to\client_secret.json --output gmail_oauth_secret.json
    ```
-   Sign in as `rishitaseal1@gmail.com` and approve the Gmail send permission.
-4. Upload the generated secret to Google Secret Manager, then delete the local files:
+
+4. Sign in as the intended sender account and grant Gmail send permission.
+5. Upload the generated token JSON to Secret Manager:
+
    ```bash
-   gcloud secrets versions add posterpilot-gmail-oauth \
-     --project="$GCP_PROJECT_ID" \
-     --data-file="gmail_oauth_secret.json"
+   gcloud secrets versions add posterpilot-gmail-oauth --project="$GCP_PROJECT_ID" --data-file="gmail_oauth_secret.json"
    ```
-   Delete `gmail_oauth_secret.json` and `client_secret.json` from your laptop after uploading.
 
----
+6. Delete local OAuth JSON files after securely storing the token.
 
-## 4. Set Up the Google Sheet
+External OAuth apps left in Testing mode can have refresh tokens expire after seven days for Gmail scopes. Review Google's current publishing and verification requirements before unattended use.
 
-Create a Google Spreadsheet with two tabs:
+## 4. Configure the Google Sheet
 
-### Tab 1: `Events`
-Row 1 must contain these column headers:
+Create two tabs: `Events` and `Settings`.
 
-| `event_id` | `event_name` | `mm_dd` | `poster_filename` | `recipient_email` | `subject` | `body` | `enabled` |
+The `Events` tab must have these headers in row 1:
+
+| event_id | event_name | mm_dd | poster_filename | recipient_email | subject | body | enabled |
 |---|---|---|---|---|---|---|---|
-| `human-rights-day` | `Human Rights Day` | `12-10` | `human_rights_day.png` | `editor@example.com` | | | `TRUE` |
+| spring-festival | Spring Festival | 01-15 | spring_festival.png | recipient@example.com | | | TRUE |
 
-**Column rules:**
-- **`mm_dd`**: Format the entire column in Google Sheets as **Format → Number → Plain text** before pasting/typing dates so Sheets does not turn `12-10` into `10-Dec`.
-- **`poster_filename`**: Exact file path inside the GCS bucket (or relative to `GCS_POSTER_PREFIX`).
-- **`recipient_email`**: Single email or comma-separated list (e.g. `a@example.com, b@example.com`).
-- **`subject` / `body`**: Optional overrides. Leave blank to use the default message, or use placeholders `{event_name}`, `{target_date}`, `{mm_dd}`, `{poster_filename}`.
-- **`enabled`**: `TRUE` to send, `FALSE` to skip that single event.
+Format `mm_dd` as Plain text before entering annual dates. Poster filenames must match objects in the configured Cloud Storage bucket. Recipient cells can contain one email or comma-separated addresses. Optional subject/body templates support `{event_name}`, `{target_date}`, `{mm_dd}` and `{poster_filename}`.
 
-### Tab 2: `Settings` (Operator Pause Switch)
-Add two rows:
+In the `Settings` tab, add:
 
-| `Setting` | `Value` |
+| Setting | Value |
 |---|---|
-| `PAUSE_DELIVERY` | `FALSE` |
+| PAUSE_DELIVERY | FALSE |
 
-- To **pause all deliveries** without opening Google Cloud Console, change `FALSE` to `TRUE` (or `YES`).
-- To **resume**, change it back to `FALSE` (or `NO`).
+Share the spreadsheet with the Cloud Run runner service account as Viewer and set `GOOGLE_SHEET_ID` to the spreadsheet ID.
 
-### Share the Spreadsheet
-Click **Share** on the Google Sheet and grant **Viewer** access to:
-`posterpilot-runner@<YOUR_PROJECT_ID>.iam.gserviceaccount.com`
-
-Copy the Spreadsheet ID from its URL (`https://docs.google.com/spreadsheets/d/<GOOGLE_SHEET_ID>/edit`).
-
----
-
-## 5. Upload Poster Images to Cloud Storage
-
-Upload your ~57 poster files to the GCS bucket:
+## 5. Upload poster images to Cloud Storage
 
 ```bash
 gcloud storage cp ./posters/* "gs://${GCS_BUCKET_NAME}/"
 ```
 
----
-
-## 6. Build & Deploy the Cloud Run Job
+## 6. Build and deploy the Cloud Run Job
 
 ```bash
 export GCP_PROJECT_ID="your-gcp-project-id"
 export GCS_BUCKET_NAME="your-unique-posterpilot-bucket"
 export GOOGLE_SHEET_ID="your-google-spreadsheet-id"
+export GMAIL_SENDER_EMAIL="sender@example.com"
 export DRY_RUN="true"
-
 bash scripts/deploy_job.sh
 ```
 
-Run an immediate test execution in dry-run mode:
+Run a dry-run execution and inspect Cloud Run logs before enabling live delivery:
 
 ```bash
-gcloud run jobs execute posterpilot \
-  --project="$GCP_PROJECT_ID" \
-  --region="$GCP_REGION" \
-  --wait
+gcloud run jobs execute posterpilot --project="$GCP_PROJECT_ID" --region="$GCP_REGION" --wait
 ```
 
-Inspect logs in Cloud Console (**Cloud Run → Jobs → posterpilot → Logs**) to confirm:
-- Sheet metadata loaded without row errors.
-- Tomorrow's IST date is calculated accurately.
-- Matching posters are found in GCS.
-- No emails are sent while `DRY_RUN=true`.
+After validating the output, switch `DRY_RUN=false` on the Cloud Run Job.
 
-Once verified, switch to live mode:
-
-```bash
-gcloud run jobs update posterpilot \
-  --project="$GCP_PROJECT_ID" \
-  --region="$GCP_REGION" \
-  --update-env-vars="DRY_RUN=false"
-```
-
----
-
-## 7. Schedule Daily 10:00 PM IST Execution
+## 7. Schedule daily execution
 
 ```bash
 bash scripts/setup_scheduler.sh
 ```
 
-This creates a Cloud Scheduler job (`posterpilot-daily-10pm-ist`) configured with:
-- **Cron**: `0 22 * * *`
-- **Timezone**: `Asia/Kolkata`
-- **Target**: Cloud Run Jobs `:run` endpoint authenticated via `posterpilot-scheduler` service account.
+The script configures Cloud Scheduler for `0 22 * * *` in the `Asia/Kolkata` timezone.
 
----
+## 8. Operations
 
-## 8. Operations & Troubleshooting
-
-- **How to pause/resume (non-technical operator):** Change `PAUSE_DELIVERY` in the Google Sheet `Settings` tab between `TRUE` and `FALSE`.
-- **How to re-run a failed night safely:** Fix the missing poster or recipient email, then execute `gcloud run jobs execute posterpilot --region=$GCP_REGION --wait`. Firestore skips any recipients already marked `SENT` and only retries `FAILED` or unsent deliveries.
-- **Monitoring:** Create a Cloud Monitoring alert policy on Cloud Run Job executions where `status != 0` or log entries with `severity=ERROR` so you are notified immediately if a poster is missing or an email fails.
+- Pause or resume by changing `PAUSE_DELIVERY` in the Sheet's `Settings` tab.
+- Inspect Cloud Run Job execution logs after failures.
+- Before retrying an uncertain delivery, inspect the sender's Sent folder and Firestore record. Gmail and Firestore do not share an atomic transaction, so exactly-once email delivery cannot be guaranteed.
