@@ -9,8 +9,11 @@ on:
       dry_run:
         description: "Run in dry-run mode (never sends emails or modifies Firestore)"
         required: false
-        default: false
+        default: true
         type: boolean
+
+permissions:
+  contents: read
 
 concurrency:
   group: posterpilot-daily-delivery
