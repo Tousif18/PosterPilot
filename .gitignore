@@ -1,0 +1,34 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.json
+!package.json
+!tsconfig.json
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local poster assets & archives (uploaded to GCS, not git)
+posters/
+*.zip
+data/*.csv
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
