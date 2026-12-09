@@ -1,69 +1,89 @@
 # PosterPilot
 
-Automated daily poster delivery system running on Google Cloud Run Jobs and Cloud Scheduler. Every day at **10:00 PM IST (`Asia/Kolkata`)**, PosterPilot checks which recurring annual events (`MM-DD`) occur tomorrow, retrieves their corresponding poster images from Google Cloud Storage, and emails each poster as an attachment via the Gmail API (`rishitaseal1@gmail.com`) with Firestore-backed duplicate prevention.
+PosterPilot is a small Python automation that emails the correct occasion poster to its assigned recipient **on the previous day of the occasion**.
 
-## Architecture Overview
+The recommended deployment is **GitHub Actions + Google Sheets + Google Drive + Gmail API + Firebase Firestore**. It does not need a frontend, web server, LLM, Cloud Run service, or an always-on computer.
 
-- **Cloud Scheduler** (`0 22 * * *`, `Asia/Kolkata`) triggers a **Cloud Run Job** (`posterpilot`).
-- **Google Sheets API** supplies event metadata (`Events` tab) and an operator-friendly pause switch (`Settings` tab).
-- **Google Cloud Storage** stores the poster image files.
-- **Firestore** tracks per-`(target_date, event_id, recipient_email)` delivery state (`PENDING` → `SENT` / `FAILED`) to guarantee idempotency and prevent duplicate deliveries.
-- **Google Secret Manager** stores Gmail OAuth2 credentials (`client_id`, `client_secret`, `refresh_token`) for unattended execution.
-- **Gmail API** sends the poster as an email attachment to the assigned recipient(s) for manual publishing.
+## How it works
 
-## Project Layout
+1. GitHub Actions starts the Python job every day at **10:00 PM IST**.
+2. PosterPilot calculates tomorrow's date in `Asia/Kolkata`.
+3. It reads enabled event rows from the `Events` tab in Google Sheets.
+4. It finds rows whose annual `MM-DD` date matches tomorrow.
+5. It downloads the named poster from a Google Drive folder.
+6. It emails the poster as an attachment using the configured Gmail account.
+7. Firestore records each delivery so a completed delivery is not intentionally sent again.
+
+Google Sheets also contains a `Settings` tab with a `PAUSE_DELIVERY` switch.
+
+> GitHub scheduled workflows are not guaranteed to start at the exact minute. GitHub may delay scheduled runs during high load.
+
+## Recommended architecture
+
+- **GitHub Actions:** daily scheduled runner and manual dry-run trigger.
+- **Google Sheets:** occasion dates, filenames, recipients, email templates and pause switch.
+- **Google Drive:** poster image files.
+- **Gmail API:** sends the email attachment.
+- **Firebase Firestore:** delivery history and duplicate-prevention state.
+- **GitHub Actions Secrets:** stores credentials securely.
+
+The scheduled workflow is [.github/workflows/posterpilot.yml](.github/workflows/posterpilot.yml).
+
+## Project layout
 
 ```text
 PosterPilot/
-├── src/posterpilot/
-│   ├── main.py                  # Cloud Run Job / CLI entrypoint
-│   ├── config.py                # Environment configuration & validation
-│   ├── date_matcher.py          # Asia/Kolkata tomorrow date & MM-DD matching
-│   ├── orchestrator.py          # Workflow orchestration, pause & dry-run logic
-│   ├── models.py                # Domain dataclasses & enums
-│   ├── exceptions.py            # Custom domain exceptions
-│   ├── logging_config.py        # Cloud Logging JSON & local console formatters
-│   └── clients/
-│       ├── sheets_client.py     # Google Sheets Events & Settings reader
-│       ├── storage_client.py    # Cloud Storage poster downloader
-│       ├── firestore_repo.py    # Firestore atomic claim & delivery history
-│       ├── secrets_client.py    # Secret Manager OAuth credential fetcher
-│       └── gmail_client.py      # Gmail API MIME attachment sender
-├── tests/                       # Unit test suite (52 tests)
+├── .github/workflows/
+│   ├── posterpilot.yml          # Daily 10 PM IST delivery
+│   └── tests.yml                # Unit tests on pushes and pull requests
+├── src/posterpilot/             # Python application
+├── tests/                       # Unit tests
 ├── scripts/
-│   ├── generate_gmail_token.py  # One-time OAuth2 refresh token helper
-│   ├── setup_gcp.sh             # Provision APIs, GCS, Firestore, SAs, Secret Manager
-│   ├── deploy_job.sh            # Build image & deploy Cloud Run Job
-│   └── setup_scheduler.sh       # Configure 10:00 PM IST Cloud Scheduler trigger
+│   └── generate_gmail_token.py  # One-time Gmail OAuth helper
 ├── docs/
-│   └── DEPLOYMENT.md            # Full GCP setup & operator guide
-├── Dockerfile
+│   ├── GITHUB_ACTIONS_SETUP.md  # Recommended setup guide
+│   └── DEPLOYMENT.md            # Optional Cloud Run alternative
 ├── requirements.txt
-└── .env.example
+└── requirements-dev.txt
 ```
 
-## Local Setup & Testing
+## Setup
+
+Follow **[docs/GITHUB_ACTIONS_SETUP.md](docs/GITHUB_ACTIONS_SETUP.md)**. It explains how to configure the Google project, Firestore, service account, Sheet, Drive folder, Gmail OAuth and GitHub Secrets.
+
+Never commit `.env`, OAuth token JSON files, service-account keys or other credentials. Use GitHub Actions Secrets.
+
+## Local development and tests
+
+Windows PowerShell:
 
 ```powershell
-# 1. Create virtual environment and install dependencies
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-
-# 2. Run unit tests
 .venv\Scripts\python.exe -m pytest
-
-# 3. Run a local dry-run (requires .env / ADC credentials)
-$env:PYTHONPATH = "src"
-.venv\Scripts\python.exe -m posterpilot.main --dry-run
 ```
 
-## Pause & Dry-Run Controls
+A local dry-run also needs valid Google credentials and the same resource configuration as the deployed job:
 
-- **Non-technical operator pause**: Set `PAUSE_DELIVERY` to `TRUE` (or `YES`) in the Google Sheet `Settings` tab.
-- **Ops emergency pause**: Set `DELIVERY_PAUSED=true` on the Cloud Run Job environment variables.
-- **Dry-run mode**: Pass `--dry-run` or set `DRY_RUN=true`. Dry-run validates the Sheet and checks poster existence in GCS without sending emails or modifying Firestore.
+```powershell
+$env:PYTHONPATH = "src"
+$env:DRY_RUN = "true"
+python -m posterpilot.main --dry-run
+```
 
-## Deployment Guides
+The `--dry-run` option validates matching events and poster availability without sending email or writing delivery records. It still needs read access to the configured Google services.
 
-- **Free Zero-Credit-Card Deployment (GitHub Actions + Firebase Spark + Google Drive):** See [docs/GITHUB_ACTIONS_SETUP.md](docs/GITHUB_ACTIONS_SETUP.md) and [.github/workflows/posterpilot.yml](.github/workflows/posterpilot.yml).
-- **Google Cloud Run Jobs + Cloud Scheduler Deployment:** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+## Operating controls
+
+- **Pause all deliveries:** set `PAUSE_DELIVERY` to `TRUE` in the Google Sheet `Settings` tab.
+- **Resume:** set it back to `FALSE`.
+- **Manual validation:** open GitHub → Actions → PosterPilot Daily Delivery → Run workflow and select `dry_run=true`.
+- **Live manual run:** only select `dry_run=false` after credentials and a test email have been verified.
+
+## Delivery reliability caveat
+
+Firestore prevents ordinary repeat runs from resending a delivery already recorded as `SENT`. However, Gmail and Firestore do not share a transaction. If Gmail accepts an email but the process loses the response or fails before Firestore records `SENT`, the final delivery state can be uncertain. Review the sender's Sent folder and Firestore record before manually retrying an uncertain delivery. This workflow does not guarantee exactly-once email delivery.
+
+## Optional alternative: Google Cloud Run
+
+The repository retains scripts and a separate guide for Cloud Run Jobs + Cloud Scheduler + Cloud Storage. That route requires additional Google Cloud infrastructure and may require billing. It is **not needed for the recommended GitHub Actions setup**. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) only if you deliberately choose that alternative.
