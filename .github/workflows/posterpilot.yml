@@ -50,6 +50,16 @@ jobs:
           chmod 600 "$SA_FILE"
           echo "GOOGLE_APPLICATION_CREDENTIALS=${SA_FILE}" >> "$GITHUB_ENV"
 
+      - name: Validate Gmail OAuth (no email sent)
+        env:
+          PYTHONPATH: src
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GMAIL_SENDER_EMAIL: ${{ secrets.GMAIL_SENDER_EMAIL }}
+          GMAIL_OAUTH_JSON: ${{ secrets.GMAIL_OAUTH_JSON }}
+          LOG_LEVEL: INFO
+          LOG_JSON: "false"
+        run: python -m posterpilot.main --auth-preflight
+
       - name: Run PosterPilot
         env:
           PYTHONPATH: src
