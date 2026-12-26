@@ -150,6 +150,10 @@ class GmailClient:
         )
         return self._service
 
+    def validate_auth(self) -> None:
+        """Refresh Gmail OAuth credentials and initialize the API client without sending."""
+        self._get_service()
+
     def send_poster_email(
         self,
         *,

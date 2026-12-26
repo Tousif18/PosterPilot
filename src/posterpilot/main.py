@@ -18,7 +18,7 @@ from posterpilot.clients.storage_client import (
     PosterStorageReader,
 )
 from posterpilot.config import Settings
-from posterpilot.exceptions import PosterPilotError
+from posterpilot.exceptions import ConfigurationError, PosterPilotError
 from posterpilot.logging_config import configure_logging
 from posterpilot.orchestrator import PosterPilotOrchestrator
 
@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser for local testing and Cloud Run Jobs."""
     parser = argparse.ArgumentParser(description="PosterPilot automated poster delivery job.")
+    parser.add_argument(
+        "--auth-preflight",
+        action="store_true",
+        help="Refresh Gmail OAuth credentials and exit without sending email or running delivery.",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -58,6 +63,27 @@ def main(argv: list[str] | None = None) -> int:
             settings = replace(settings, dry_run=True)
 
         configure_logging(level=settings.log_level, use_json=settings.log_json)
+
+        if args.auth_preflight:
+            if not settings.gmail_sender_email:
+                raise ConfigurationError("GMAIL_SENDER_EMAIL is required for Gmail OAuth preflight.")
+            secret_provider = (
+                EnvGmailSecretProvider(settings.gmail_oauth_json)
+                if settings.gmail_oauth_json
+                else SecretManagerClient(project_id=settings.gcp_project_id)
+            )
+            gmail_client = GmailClient(
+                sender_email=settings.gmail_sender_email,
+                secret_id=settings.gmail_secret_id,
+                secret_provider=secret_provider,
+            )
+            gmail_client.validate_auth()
+            logger.info(
+                "Gmail OAuth token refresh succeeded for configured sender %s. No email was sent.",
+                settings.gmail_sender_email,
+            )
+            return 0
+
         settings.validate_runtime_requirements()
 
         sheets_client = GoogleSheetsClient(
