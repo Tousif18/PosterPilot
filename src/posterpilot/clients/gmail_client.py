@@ -24,10 +24,6 @@ GMAIL_SEND_SCOPES = ("https://www.googleapis.com/auth/gmail.send",)
 class EmailSender(Protocol):
     """Contract for sending a poster email to a recipient."""
 
-    def validate_auth(self) -> None:
-        """Refresh Gmail OAuth credentials and initialize the API client without sending."""
-        self._get_service()
-
     def send_poster_email(
         self,
         *,
@@ -153,6 +149,10 @@ class GmailClient:
             cache_discovery=False,
         )
         return self._service
+
+    def validate_auth(self) -> None:
+        """Refresh Gmail OAuth credentials and initialize the API client without sending."""
+        self._get_service()
 
     def send_poster_email(
         self,
